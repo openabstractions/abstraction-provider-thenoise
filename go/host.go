@@ -23,6 +23,12 @@ type HostConfig struct {
 	OnError func(error)
 }
 
+// noiseBinding is the binding and reason the endpoint description states for
+// this provider's engine (architect ruling 2026-11-28 B, amendment, and E):
+// HTTP on the endpoint the provider creates and hands over, served by OA's
+// shim.
+var noiseBinding = router.Engine{ID: engineID, Binding: "http-inherited", BindingReason: engineReason}
+
 // NewManagedHost composes the standard authenticated image/content leaf with
 // one lazy TheNoise runtime. It declares only the exact configured model.
 func NewManagedHost(cfg HostConfig, managed *Runtime) (*providerhost.Host, error) {
@@ -38,6 +44,7 @@ func NewManagedHost(cfg HostConfig, managed *Runtime) (*providerhost.Host, error
 		Host: declaration, Engine: managed.Engine(), Admit: managed.Admit,
 		StoreRoot: cfg.StoreRoot, RecordPath: cfg.RecordPath,
 		AuditPath: cfg.AuditPath, OnError: cfg.OnError,
+		EngineBindings: func() []router.Engine { return []router.Engine{noiseBinding} },
 	})
 	if err != nil {
 		return nil, err

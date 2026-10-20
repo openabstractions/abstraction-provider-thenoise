@@ -17,33 +17,41 @@ func TestEngineMaintenanceDispatchesWithoutServing(t *testing.T) {
 	root := t.TempDir()
 	engine, state, archive := filepath.Join(root, "engine"), filepath.Join(root, "state"), filepath.Join(root, "engine.zip")
 	manifest := filepath.Join(state, thenoise.EngineFolderName+".manifest")
-	for _, action := range []string{"install", "unlock"} {
-		t.Run(action, func(t *testing.T) {
-			var got []string
-			install := func(_ context.Context, zip, dir, record string) error {
-				got = []string{"install", zip, dir, record}
-				return nil
-			}
-			unlock := func(_ context.Context, dir, record string) error {
-				got = []string{"unlock", dir, record}
-				return nil
-			}
-			args := []string{action, "-engine-dir", engine, "-state", state}
-			want := []string{action, engine, manifest}
-			if action == "install" {
-				args = append(args, "-engine-zip", archive)
-				want = []string{action, archive, engine, manifest}
-			}
-			if err := runEngine(t.Context(), args, install, unlock); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("dispatched %q, want %q", got, want)
-			}
-			if _, err := os.Stat(engine); !os.IsNotExist(err) {
-				t.Fatalf("dispatch created an engine: %v", err)
-			}
+	var got []string
+	install := func(_ context.Context, zip, dir, record string) error {
+		got = []string{"install", zip, dir, record}
+		return nil
+	}
+	args := []string{"install", "-engine-dir", engine, "-state", state, "-engine-zip", archive}
+	if err := runEngine(t.Context(), args, install); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"install", archive, engine, manifest}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dispatched %q, want %q", got, want)
+	}
+	if _, err := os.Stat(engine); !os.IsNotExist(err) {
+		t.Fatalf("dispatch created an engine: %v", err)
+	}
+}
+
+func TestEngineUnlockUnavailableKeepsFiles(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "personal.txt")
+	if err := os.WriteFile(file, []byte("personal contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runEngine(t.Context(), []string{"unlock", "-engine-dir", root, "-state", root},
+		func(context.Context, string, string, string) error {
+			t.Fatal("disabled unlock dispatched an install")
+			return nil
 		})
+	if err == nil || err.Error() != "TheNoise can't be removed in this version. Nothing was changed." {
+		t.Fatalf("disabled unlock: %v", err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "personal contents" {
+		t.Fatalf("disabled unlock changed the file: %q, %v", got, err)
 	}
 }
 
@@ -61,8 +69,7 @@ func TestEngineMaintenanceRefusesInvalidArgumentsBeforeEffects(t *testing.T) {
 	for _, args := range cases {
 		called := false
 		err := runEngine(t.Context(), args,
-			func(context.Context, string, string, string) error { called = true; return nil },
-			func(context.Context, string, string) error { called = true; return nil })
+			func(context.Context, string, string, string) error { called = true; return nil })
 		if err == nil || called {
 			t.Fatalf("args %q: err=%v effects=%v", args, err, called)
 		}

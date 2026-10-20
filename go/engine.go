@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,9 +48,8 @@ func SupportedExtensions() []string {
 }
 
 // Config binds one running TheNoise instance to one declared model and one
-// process generation. HTTP must be the identity-bound client built by the
-// platform supervisor; StopAndWait must confirm the entire owned process tree
-// has exited before an uncertain/cancelled request is released.
+// process generation. The adapter verifies its HTTP peer against that
+// generation and refuses further renders after requesting a stop.
 type Config struct {
 	Endpoint string
 	Model    string
@@ -62,7 +63,20 @@ type Engine struct {
 	acquire      func(context.Context) (func(), *http.Client, func() error, error)
 	poisonOnStop bool
 	stopped      atomic.Bool
+	onError      func(error)
 	slot         chan struct{}
+}
+
+// runContext is one request's context. The caller's cancel stops the engine
+// instead of the request, which the engine cannot abort, so the request keeps
+// ctx's values without its cancellation. It ends at ctx's deadline, the
+// caller's, or after maxRun when ctx carries none.
+func runContext(ctx context.Context, maxRun time.Duration) (context.Context, context.CancelFunc) {
+	base := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(base, deadline)
+	}
+	return context.WithTimeout(base, maxRun)
 }
 
 func New(cfg Config) (*Engine, error) {
@@ -80,10 +94,11 @@ func New(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	cfg.Endpoint = strings.TrimRight(cfg.Endpoint, "/")
+	current := &engineProcess{proc: cfg.Process, forceTimeout: 20 * time.Second, cleaned: make(chan struct{})}
+	var watch sync.Once
 	stop := func() error {
-		_ = cfg.Process.Stop()
-		_, waitErr := cfg.Process.Wait()
-		return waitErr
+		watch.Do(func() { go current.watch(nil) })
+		return current.stopAndWait()
 	}
 	return newEngine(cfg, client, stop), nil
 }
@@ -111,8 +126,8 @@ type request struct {
 }
 
 type result struct {
-	reply inference.ImageEngineReply
-	stop  bool
+	reply        inference.ImageEngineReply
+	transportErr error
 }
 
 // Unsupported performs request-only checks; it never touches TheNoise.
@@ -194,8 +209,9 @@ func extensionValue(key, value string) (any, error) {
 	}
 }
 
-// Run holds the operation until the request ends or StopAndWait proves the
-// engine tree exited. An HTTP cancellation by itself is not compute completion.
+// Run returns an image only when the request completes. If a render may
+// still be running, stop the generation and wait within its stop budget.
+// An unconfirmed exit keeps the generation unavailable and its lease held.
 func (e *Engine) Run(ctx context.Context, model string, req wire.ImageRequest, _ map[string]inference.ImageInput, progress func(int64, string)) inference.ImageEngineReply {
 	emit := func(percent int64, message string) {
 		if progress != nil {
@@ -214,9 +230,17 @@ func (e *Engine) Run(ctx context.Context, model string, req wire.ImageRequest, _
 	emit(0, "waiting for engine")
 	select {
 	case e.slot <- struct{}{}:
-		defer func() { <-e.slot }()
 	case <-ctx.Done():
 		return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeCancelled, Reason: "caller"}
+	}
+	releaseSlot := true
+	defer func() {
+		if releaseSlot {
+			<-e.slot
+		}
+	}()
+	if e.stopped.Load() {
+		return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeUnsupportedFeature, Reason: "engine:stopped"}
 	}
 	emit(1, "loading model")
 	end, client, stop, err := e.acquire(ctx)
@@ -265,7 +289,7 @@ func (e *Engine) Run(ctx context.Context, model string, req wire.ImageRequest, _
 	if err != nil {
 		return unavailable("request:encode")
 	}
-	requestCtx, cancel := context.WithTimeout(context.Background(), e.cfg.MaxRun)
+	requestCtx, cancel := runContext(ctx, e.cfg.MaxRun)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, e.cfg.Endpoint+"/text2image", bytes.NewReader(payload))
 	if err != nil {
@@ -273,92 +297,71 @@ func (e *Engine) Run(ctx context.Context, model string, req wire.ImageRequest, _
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	finished := make(chan result, 1)
-	go func() { finished <- e.do(client, httpReq, body.Width, body.Height) }()
-	var tick *time.Ticker
-	var retry <-chan time.Time
-	callerDone, requestDone := ctx.Done(), requestCtx.Done()
-	for {
-		select {
-		case got := <-finished:
-			if !got.stop {
-				if tick != nil {
-					tick.Stop()
-				}
-				return got.reply
-			}
-			callerDone, requestDone = nil, nil
-			if err := stop(); err == nil {
-				if e.poisonOnStop {
-					e.stopped.Store(true)
-				}
-				cancel()
-				if tick != nil {
-					tick.Stop()
-				}
-				if ctx.Err() != nil {
-					return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeCancelled, Reason: "caller"}
-				}
-				return unavailable("engine:request-ended")
-			}
-			if tick == nil {
-				tick = time.NewTicker(time.Second)
-				retry = tick.C
-			}
-		case <-callerDone:
-			callerDone, requestDone = nil, nil
-			if err := stop(); err == nil {
-				if e.poisonOnStop {
-					e.stopped.Store(true)
-				}
-				cancel()
-				<-finished
-				if tick != nil {
-					tick.Stop()
-				}
-				return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeCancelled, Reason: "caller"}
-			}
-			if tick == nil {
-				tick = time.NewTicker(time.Second)
-				retry = tick.C
-			}
-		case <-requestDone:
-			callerDone, requestDone = nil, nil
-			if err := stop(); err == nil {
-				if e.poisonOnStop {
-					e.stopped.Store(true)
-				}
-				cancel()
-				<-finished
-				if tick != nil {
-					tick.Stop()
-				}
-				return unavailable("engine:timeout")
-			}
-			if tick == nil {
-				tick = time.NewTicker(time.Second)
-				retry = tick.C
-			}
-		case <-retry:
-			if err := stop(); err == nil {
-				if e.poisonOnStop {
-					e.stopped.Store(true)
-				}
-				cancel()
-				<-finished
-				tick.Stop()
-				if ctx.Err() != nil {
-					return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeCancelled, Reason: "caller"}
-				}
-				return unavailable("engine:timeout")
-			}
+	go func() {
+		got := e.do(client, httpReq, body.Width, body.Height)
+		// Record real transport failures even when caller cancellation wins
+		// the result. The request's own deadline/cancellation is expected.
+		requestErr := requestCtx.Err()
+		finished <- got
+		if got.transportErr != nil && (requestErr == nil || !errors.Is(got.transportErr, requestErr)) {
+			reportEngineError(e.onError, fmt.Errorf("thenoise: render transport: %w", got.transportErr))
 		}
+	}()
+	reason := "engine:timeout"
+	select {
+	case got := <-finished:
+		if got.transportErr == nil {
+			return got.reply
+		}
+		if requestErr := requestCtx.Err(); requestErr == nil || !errors.Is(got.transportErr, requestErr) {
+			reason = "engine:request-ended"
+		}
+	case <-ctx.Done():
+	case <-requestCtx.Done():
+	}
+	err = stop()
+	cancel()
+	if err != nil {
+		releaseSlot = false
+		var stopped *stopUnconfirmedError
+		if errors.As(err, &stopped) {
+			go func() {
+				process := stopped.process
+				<-process.cleaned
+				if process.waitErr == nil {
+					e.confirmStop()
+					<-e.slot
+				}
+			}()
+		}
+		go reportEngineError(e.onError, fmt.Errorf("thenoise: render engine exit is unconfirmed: %w", err))
+		return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeUnavailable, StopUnconfirmed: true}
+	}
+	e.confirmStop()
+	if ctx.Err() != nil {
+		return inference.ImageEngineReply{Outcome: wire.ReplyOutcomeCancelled, Reason: "caller"}
+	}
+	return unavailable(reason)
+}
+
+func (e *Engine) confirmStop() {
+	if e.poisonOnStop {
+		e.stopped.Store(true)
+	}
+}
+
+func reportEngineError(onError func(error), err error) {
+	if onError != nil {
+		onError(err)
+	} else {
+		slog.Warn("TheNoise engine", "error", err)
 	}
 }
 
 func (e *Engine) do(client *http.Client, req *http.Request, width, height int) result {
 	resp, err := client.Do(req)
 	if err != nil {
-		return result{stop: true}
+		return result{transportErr: err}
 	}
 	defer resp.Body.Close()
 	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -366,7 +369,10 @@ func (e *Engine) do(client *http.Client, req *http.Request, width, height int) r
 		return result{reply: unavailable(fmt.Sprintf("engine:http:%d", resp.StatusCode))}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
-	if err != nil || len(data) == 0 || len(data) > maxImageBytes || http.DetectContentType(data) != "image/png" {
+	if err != nil {
+		return result{transportErr: err}
+	}
+	if len(data) == 0 || len(data) > maxImageBytes || http.DetectContentType(data) != "image/png" {
 		return result{reply: unavailable("engine:image")}
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))

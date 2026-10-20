@@ -321,3 +321,19 @@ func TestInstallKeepsAnExistingMatchingTree(t *testing.T) {
 		t.Fatal("an existing tree with a stray file was accepted")
 	}
 }
+
+func TestUnlockUnavailableKeepsEngineFiles(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "personal.txt")
+	if err := os.WriteFile(file, []byte("personal contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := UnlockEngine(t.Context(), root, filepath.Join(root, "fixture.manifest"))
+	if err == nil || err.Error() != "TheNoise can't be removed in this version. Nothing was changed." {
+		t.Fatalf("disabled unlock: %v", err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "personal contents" {
+		t.Fatalf("disabled unlock changed the file: %q, %v", got, err)
+	}
+}

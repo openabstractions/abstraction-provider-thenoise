@@ -13,6 +13,9 @@ import (
 // ACL'd as a provider's state folder is (statetest), so check records prove
 // files across provider processes as they do in an installed provider.
 func TestMain(m *testing.M) {
+	if socket := os.Getenv(strangerVariable); socket != "" {
+		os.Exit(strangerMain(socket))
+	}
 	done := statetest.ProtectTemp()
 	code := personfolders.Main(m)
 	done()

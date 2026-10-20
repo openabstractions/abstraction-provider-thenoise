@@ -25,6 +25,7 @@ func testRuntime(t *testing.T, device string) (*Runtime, *[]error) {
 		cfg: ManagedConfig{Launch: LaunchConfig{RuntimeDir: engineDir, StateDir: stateDir, Device: device},
 			OnError: func(err error) { mu.Lock(); *reported = append(*reported, err); mu.Unlock() }},
 		probe: fakeProbe(), cacheSec: newFakeSecurity().sec(), manifestPin: pin, files: testFiles(),
+		families: func() ([]string, error) { return []string{TargetFamily}, nil },
 	}
 	return r, reported
 }
@@ -82,6 +83,35 @@ func TestPreflightChoosesTheGPUOnlyWhenTheGatePasses(t *testing.T) {
 	}
 }
 
+// A computer whose graphics lack the bundle's target family gets no GPU
+// launch: cuda is refused with one sentence naming the family, and auto runs
+// on the CPU and reports that sentence.
+func TestPreflightRefusesAnotherGPUFamilyBeforeLaunch(t *testing.T) {
+	const sentence = "The TheNoise engine is built for AMD Strix Halo (gfx1151) graphics, and this computer has none."
+	other := func() ([]string, error) { return []string{"gfx1100"}, nil }
+	r, _ := testRuntime(t, "cuda")
+	r.families = other
+	if _, _, err := pre(t, r); err == nil || err.Error() != sentence {
+		t.Fatalf("cuda on another family: %v", err)
+	}
+	r, reported := testRuntime(t, "auto")
+	r.families = other
+	device, env, err := pre(t, r)
+	if err != nil || device != "cpu" {
+		t.Fatalf("auto on another family chose %q: %v", device, err)
+	}
+	if _, ok := envMap(env)["HIPBLASLT_TENSILE_LIBPATH"]; ok {
+		t.Fatal("a CPU launch carried a TENSILE_LIBPATH variable")
+	}
+	found := false
+	for _, err := range *reported {
+		found = found || strings.Contains(err.Error(), sentence)
+	}
+	if !found {
+		t.Fatalf("no report of the family refusal: %v", *reported)
+	}
+}
+
 func TestPreflightRefusesCUDAWhenTheGateFails(t *testing.T) {
 	r, _ := testRuntime(t, "cuda")
 	deepen(t, r)
@@ -125,12 +155,13 @@ func TestPreflightVerifiesTheTreeBeforeEveryLaunch(t *testing.T) {
 func TestAccessViolationOfAGPUGenerationTurnsTheGPUOff(t *testing.T) {
 	r, reported := testRuntime(t, "auto")
 	const violation = int(0xC0000005)
-	(&engineProcess{owner: r, gpu: false}).observeExit(violation)
-	(&engineProcess{owner: r, gpu: true}).observeExit(1) // stopped by the provider
-	if r.gpuOff.Load() {
+	if (&engineProcess{owner: r}).gpuCrashed(violation) ||
+		(&engineProcess{owner: r, gpu: true}).gpuCrashed(1) || r.gpuOff.Load() {
 		t.Fatal("a CPU crash or a provider stop turned the GPU off")
 	}
-	(&engineProcess{owner: r, gpu: true}).observeExit(violation)
+	crashed := &engineProcess{owner: r, gpu: true, cleaned: make(chan struct{}),
+		proc: &noiseTestTree{wait: func() (int, error) { return violation, nil }}}
+	crashed.watch(nil)
 	if !r.gpuOff.Load() {
 		t.Fatal("a GPU access violation left the GPU on")
 	}

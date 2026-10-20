@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
+	"github.com/openabstractions/abstraction-provider-kit/go/gpufamily"
 )
 
 // MaxEngineDirLength is the longest folder holding thenoise.bat, in UTF-16
@@ -22,10 +23,24 @@ const maxLibraryPath = supervision.MaxLibraryPath
 // ErrGPUPathTooDeep is the refusal of a GPU launch whose kernel library files
 // the bundled hipBLASLt or rocBLAS could not open. It is one plain sentence
 // because the operator reads it.
-var ErrGPUPathTooDeep = errors.New("The TheNoise engine folder is too deep for its GPU libraries; move it closer to the drive root.")
+var ErrGPUPathTooDeep = errors.New(gpuEngineTitle + " folder is too deep for its GPU libraries; move it closer to the drive root.")
+
+// gpuEngineTitle names the engine in a refusal a person reads.
+const gpuEngineTitle = "The TheNoise engine"
+
+// TargetFamily is the graphics family the reviewed bundle's ROCm kernels are
+// built for, as its release archive's name records. A GPU launch needs a
+// display adapter of this family (gpuFamilyGate).
+const TargetFamily = "gfx1151"
+
+// gpuFamilyGate is nil when machine, this computer's graphics families,
+// holds TargetFamily, and otherwise the refusal sentence a person reads.
+func gpuFamilyGate(machine []string) error {
+	return gpufamily.Check(gpuEngineTitle, []string{TargetFamily}, machine)
+}
 
 // gpuLibrary is one ROCm library of the bundle: its subfolder under bin, the
-// variable that points it at its gfx1151 folder, and the separators it adds
+// variable that points it at its TargetFamily folder, and the separators it adds
 // (enginelaunch.GPULibrary).
 type gpuLibrary struct {
 	name   string
@@ -38,9 +53,9 @@ var gpuLibraries = [...]gpuLibrary{
 	{name: "rocblas", envVar: "ROCBLAS_TENSILE_LIBPATH", extra: 2},
 }
 
-// libraryDir is a library's gfx1151 kernel folder inside the bundle.
+// libraryDir is a library's TargetFamily kernel folder inside the bundle.
 func libraryDir(engineDir, library string) string {
-	return filepath.Join(engineDir, "Lib", "site-packages", "_rocm_sdk_libraries", "bin", library, "library", "gfx1151")
+	return filepath.Join(engineDir, "Lib", "site-packages", "_rocm_sdk_libraries", "bin", library, "library", TargetFamily)
 }
 
 func utf16Len(s string) int { return supervision.UTF16Len(s) }

@@ -138,12 +138,9 @@ func InstallEngine(ctx context.Context, zipPath, engineDir, manifestPath string)
 	return installEngine(ctx, programfiles.NewVerifier(programfiles.Options{}), zipPath, EngineZIPSHA256, EngineZIPBytes, engineDir, manifestPath, EngineManifestSHA256)
 }
 
-// UnlockEngine proves the pinned engine files and gives its read-only folders
-// back to this account for explicit local maintenance. It starts no process and
-// removes no files. Setup must prove its own journal ownership before calling it
-// for removal; a matching engine alone does not establish that ownership.
-func UnlockEngine(ctx context.Context, engineDir, manifestPath string) error {
-	return unlockEngine(ctx, engineDir, manifestPath, EngineManifestSHA256)
+// UnlockEngine leaves the engine's protection in place while removal is unavailable.
+func UnlockEngine(context.Context, string, string) error {
+	return errors.New("TheNoise can't be removed in this version. Nothing was changed.")
 }
 
 func unlockEngine(ctx context.Context, engineDir, manifestPath, manifestPin string) error {

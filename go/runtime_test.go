@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,8 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
+	"github.com/openabstractions/abstraction-provider-thenoise/go/shim"
 	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 )
 
@@ -28,8 +32,9 @@ func TestTransportDiagnosticIsInformationalAndPinsSelectedArchive(t *testing.T) 
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	logTransport(&output)
-	for _, want := range []string{`"level":"INFO"`, `"engine":"TheNoise"`, EngineZIPSHA256, `"transport":"tcp-loopback"`, "IPC not implemented in this adopter"} {
+	logTransport(&output, "")
+	for _, want := range []string{`"level":"INFO"`, `"engine":"TheNoise"`, EngineZIPSHA256, `"binding":"http-inherited"`,
+		"TheNoise serves HTTP through uvicorn and has no OA IPC receiver", `"deny":"kernel"`} {
 		if !strings.Contains(log.String(), want) {
 			t.Fatalf("missing %q: %s", want, log.String())
 		}
@@ -39,28 +44,28 @@ func TestTransportDiagnosticIsInformationalAndPinsSelectedArchive(t *testing.T) 
 	}
 }
 
-func TestOfficialLauncherCommandQuotesPathsAndSelectsCPU(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("official launcher is Windows only: thenoise.bat under cmd.exe, from the pinned win-x64 artifact")
+// The engine is started as python.exe with the shim and `thenoise serve`'s
+// model paths and device as separate arguments; no host or port is named,
+// and auto becomes cpu.
+func TestServeArgumentsNameTheModelsAndDeviceAlone(t *testing.T) {
+	launch := LaunchConfig{DiT: `C:\Models\flux klein.safetensors`, VAE: `C:\Models\vae&x.safetensors`, TextEncoder: `C:\Models\qwen.safetensors`}
+	want := []string{"--dit", `C:\Models\flux klein.safetensors`, "--vae", `C:\Models\vae&x.safetensors`,
+		"--text-encoder", `C:\Models\qwen.safetensors`, "--device", "cpu"}
+	if got := serveArguments(launch, "auto"); !slices.Equal(got, want) {
+		t.Fatalf("serve arguments %q, want %q", got, want)
 	}
-	launch := LaunchConfig{RuntimeDir: `C:\Program Files\TheNoise`, StateDir: `C:\State\thenoise`, DiT: `C:\Models\flux klein.safetensors`, VAE: `C:\Models\vae.safetensors`,
-		TextEncoder: `C:\Models\qwen.safetensors`, Port: 18118, ReadyTimeout: time.Minute, ForceTimeout: 10 * time.Second}
-	got, err := commandLine(launch, "http://127.0.0.1:18118")
+	args, err := shim.Arguments("oa-endpoint:12", engineModule, serveArguments(launch, "cuda"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`""C:\Program Files\TheNoise\thenoise.bat" serve`, `--dit "C:\Models\flux klein.safetensors"`, `--vae "C:\Models\vae.safetensors"`, `--text-encoder "C:\Models\qwen.safetensors"`, `--device cpu"`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("official launcher argument %q missing from %q", want, got)
-		}
+	if len(args) < 7 || args[0] != "-s" || args[1] != "-c" || args[2] != shim.Source || args[3] != "oa-endpoint:12" ||
+		args[4] != engineModule || args[5] != "serve" || args[len(args)-1] != "cuda" {
+		t.Fatalf("interpreter arguments %q", args)
 	}
-}
-
-func TestLauncherRejectsCommandMetacharacters(t *testing.T) {
-	launch := LaunchConfig{RuntimeDir: `C:\Program Files\TheNoise`, StateDir: `C:\State\thenoise`, DiT: `C:\Models\dit.safetensors`, VAE: `C:\Models\vae.safetensors`,
-		TextEncoder: `C:\Models\qwen&bad.safetensors`, Port: 18118, ReadyTimeout: time.Minute, ForceTimeout: 10 * time.Second}
-	if _, err := commandLine(launch, "http://127.0.0.1:18118"); err == nil {
-		t.Fatal("cmd.exe metacharacter was accepted")
+	for _, arg := range args[3:] {
+		if strings.Contains(arg, "--host") || strings.Contains(arg, "--port") {
+			t.Fatalf("an argument names a network address: %q", args)
+		}
 	}
 }
 
@@ -74,12 +79,12 @@ func TestReadyRequiresActualHealthStatusAndModels(t *testing.T) {
 		_, _ = fmt.Fprint(w, response)
 	}))
 	defer server.Close()
-	_, process := loopbackEngine(t, server)
-	if err := process.Ready(context.Background()); !loopbackAnswer(err) {
+	_, process := healthEngine(t, server)
+	if err := process.Ready(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	response = `{"status":"ok","models":["different","flux_klein"]}`
-	if err := process.Ready(context.Background()); !loopbackAnswer(err) {
+	if err := process.Ready(context.Background()); err != nil {
 		t.Fatal("configured model in list failed readiness:", err)
 	}
 	for _, invalid := range []string{
@@ -96,56 +101,53 @@ func TestReadyRequiresActualHealthStatusAndModels(t *testing.T) {
 	}
 }
 
-// loopbackEngine is a ready-checked generation whose health server stands
-// at server and whose contained tree is this test process, listening on
-// server's loopback port in the owner table its Runtime reads.
-func loopbackEngine(t *testing.T, server *httptest.Server, extra ...identity.Socket) (*Runtime, *engineProcess) {
+// healthEngine is a ready-checked generation whose health server stands
+// at server, whose contained tree is this test process and whose owner
+// table holds sockets alone; sampled marks it as running without the deny.
+func healthEngine(t *testing.T, server *httptest.Server, sockets ...identity.Socket) (*Runtime, *engineProcess) {
 	t.Helper()
-	addr := netip.MustParseAddrPort(strings.TrimPrefix(server.URL, "http://"))
 	owner := &Runtime{cfg: ManagedConfig{Engine: Config{Endpoint: server.URL, Model: "flux_klein"},
-		Launch: LaunchConfig{ReadyTimeout: 100 * time.Millisecond, Port: int(addr.Port())}}}
-	owner.sockets = func() ([]identity.Socket, error) {
-		return append([]identity.Socket{{Proto: "tcp", Addr: addr.Addr(), Port: int(addr.Port()), PID: os.Getpid()}}, extra...), nil
-	}
-	process := &engineProcess{client: server.Client(), owner: owner,
+		Launch: LaunchConfig{ReadyTimeout: 100 * time.Millisecond}}}
+	owner.sockets = func() ([]identity.Socket, error) { return sockets, nil }
+	process := &engineProcess{client: server.Client(), owner: owner, sampled: "a test generation",
 		contains: func(pid int, _ time.Time) (bool, error) { return pid == os.Getpid(), nil }}
 	process.alive.Store(true)
 	return owner, process
 }
 
-// loopbackAnswer reports a readiness that passed, or on a platform without
-// socket owner tables or process creation times (outside Windows) the
-// loopback check's refusal, which refuses every launch there.
-func loopbackAnswer(err error) bool {
-	if runtime.GOOS == "windows" {
-		return err == nil
-	}
-	return errors.Is(err, identity.ErrBeyondLoopback)
-}
-
 // Inference CONTRACT.md INF-EL2: once /health answers, the generation's
-// contained tree must hold its listener on 127.0.0.1 at the launch port and
-// no socket beyond loopback. A tree that also listens on 0.0.0.0 fails
-// readiness, and the holder stops it.
-func TestReadyRefusesAListenerBeyondLoopback(t *testing.T) {
+// contained tree holds no TCP or bound UDP socket. A tree that holds one
+// fails readiness, and the holder stops it; so does an owner table that
+// cannot be read for a generation that runs without the kernel's deny. For
+// a generation in its AppContainer that table is a diagnostic.
+func TestReadyRefusesANetworkSocketInTheTree(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"status":"ok","models":["flux_klein"]}`)
 	}))
 	defer server.Close()
 	addr := netip.MustParseAddrPort(strings.TrimPrefix(server.URL, "http://"))
-	_, process := loopbackEngine(t, server, identity.Socket{Proto: "tcp", Addr: netip.MustParseAddr("0.0.0.0"), Port: int(addr.Port()) + 1, PID: os.Getpid()})
-	if err := process.Ready(context.Background()); !errors.Is(err, identity.ErrBeyondLoopback) {
-		t.Fatalf("a tree listening beyond loopback passed readiness: %v", err)
+	// Tree membership reads process creation times, which identity reads on
+	// Windows only, the one platform where this provider starts an engine.
+	if runtime.GOOS == "windows" {
+		_, process := healthEngine(t, server, identity.Socket{Proto: "tcp", Addr: addr.Addr(), Port: int(addr.Port()), PID: os.Getpid()})
+		if err := process.Ready(context.Background()); !errors.Is(err, enginelaunch.ErrNetworkSocket) {
+			t.Fatalf("a tree holding a TCP socket passed readiness: %v", err)
+		}
 	}
-	_, process = loopbackEngine(t, server)
-	process.owner.cfg.Launch.Port = int(addr.Port()) + 1
-	if err := process.Ready(context.Background()); !errors.Is(err, identity.ErrBeyondLoopback) {
-		t.Fatalf("a tree without its listener at the launch port passed readiness: %v", err)
+	_, process := healthEngine(t, server, identity.Socket{Proto: "tcp", Addr: addr.Addr(), Port: int(addr.Port()), PID: os.Getpid() + 1})
+	if err := process.Ready(context.Background()); err != nil {
+		t.Fatalf("a socket outside the tree failed readiness: %v", err)
 	}
-	_, process = loopbackEngine(t, server)
+	_, process = healthEngine(t, server)
 	process.owner.sockets = func() ([]identity.Socket, error) { return nil, errors.New("no owner table") }
-	if err := process.Ready(context.Background()); !errors.Is(err, identity.ErrBeyondLoopback) {
-		t.Fatalf("an unreadable owner table passed readiness: %v", err)
+	if err := process.Ready(context.Background()); !errors.Is(err, enginelaunch.ErrSocketsUnread) {
+		t.Fatalf("an unreadable owner table passed a sampled readiness: %v", err)
+	}
+	var reported []error
+	process.owner.cfg.OnError = func(err error) { reported = append(reported, err) }
+	process.sampled = ""
+	if err := process.Ready(context.Background()); err != nil || len(reported) != 1 {
+		t.Fatalf("an unreadable owner table for a contained generation: %v, reported %v", err, reported)
 	}
 }
 
@@ -155,10 +157,10 @@ func TestManagedHostDeclaresExactModelWithoutStartingEngine(t *testing.T) {
 	}
 	dir := t.TempDir()
 	launch := LaunchConfig{RuntimeDir: dir, StateDir: filepath.Join(dir, "state"), DiT: filepath.Join(dir, "dit.safetensors"), VAE: filepath.Join(dir, "vae.safetensors"),
-		TextEncoder: filepath.Join(dir, "text.safetensors"), Device: "cpu", Port: 18118,
+		TextEncoder: filepath.Join(dir, "text.safetensors"), Device: "cpu",
 		ReadyTimeout: time.Minute, ForceTimeout: time.Second}
-	managed, err := NewRuntime(ManagedConfig{Engine: Config{Endpoint: "http://127.0.0.1:18118", Model: "flux_klein", MaxRun: time.Minute},
-		Launch: launch, Leases: resourceclient.Discover(), Resource: "memory", Amount: 1, Wait: time.Second})
+	managed, err := NewRuntime(ManagedConfig{Engine: Config{Model: "flux_klein", MaxRun: time.Minute},
+		Launch: launch, Leases: resourceclient.NewWithTransport(listen.FrameClient{}), Resource: "memory", Amount: 1, Wait: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +181,11 @@ func TestManagedHostDeclaresExactModelWithoutStartingEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := fmt.Sprintf(`\\.\pipe\thenoise-host-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	leafDone, err := listen.UseTestRuntimeLeaf(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leafDone()
 	host, err := NewManagedHost(HostConfig{Endpoint: endpoint, RuntimePrograms: []string{exe}, StoreRoot: filepath.Join(dir, "store"),
 		RecordPath: filepath.Join(dir, "records.json"), HostName: "thenoise-fixture"}, managed)
 	if err != nil {
@@ -209,10 +216,10 @@ func TestManagedHostRoutesItsModelToTheEngine(t *testing.T) {
 	}
 	dir := t.TempDir()
 	launch := LaunchConfig{RuntimeDir: dir, StateDir: filepath.Join(dir, "state"), DiT: filepath.Join(dir, "dit.safetensors"), VAE: filepath.Join(dir, "vae.safetensors"),
-		TextEncoder: filepath.Join(dir, "text.safetensors"), Device: "cpu", Port: 18119,
+		TextEncoder: filepath.Join(dir, "text.safetensors"), Device: "cpu",
 		ReadyTimeout: time.Minute, ForceTimeout: time.Second}
-	managed, err := NewRuntime(ManagedConfig{Engine: Config{Endpoint: "http://127.0.0.1:18119", Model: "flux_klein", MaxRun: time.Minute},
-		Launch: launch, Leases: resourceclient.Discover(), Resource: "memory", Amount: 1, Wait: time.Second})
+	managed, err := NewRuntime(ManagedConfig{Engine: Config{Model: "flux_klein", MaxRun: time.Minute},
+		Launch: launch, Leases: resourceclient.NewWithTransport(listen.FrameClient{}), Resource: "memory", Amount: 1, Wait: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +229,11 @@ func TestManagedHostRoutesItsModelToTheEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := fmt.Sprintf(`\\.\pipe\thenoise-route-test-%d-%d`, os.Getpid(), routeEndpoints.Add(1))
+	leafDone, err := listen.UseTestRuntimeLeaf(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leafDone()
 	host, err := NewManagedHost(HostConfig{Endpoint: endpoint, RuntimePrograms: []string{exe}, StoreRoot: filepath.Join(dir, "store"),
 		RecordPath: filepath.Join(dir, "records.json"), HostName: "thenoise-fixture"}, managed)
 	if err != nil {
