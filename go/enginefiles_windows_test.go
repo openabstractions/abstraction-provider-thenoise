@@ -14,6 +14,7 @@ import (
 // launch as unreadable, with the sharing violation and without the reinstall
 // step a changed tree names; the next launch passes once the file is free.
 func TestALockedEngineFileRefusesOnlyThatLaunch(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	v := testFiles()
 	name, err := windows.UTF16PtrFromString(filepath.Join(engineDir, "thenoise.bat"))

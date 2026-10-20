@@ -65,6 +65,7 @@ func deepen(t *testing.T, r *Runtime) {
 }
 
 func TestPreflightChoosesTheGPUOnlyWhenTheGatePasses(t *testing.T) {
+	skipElevatedInstall(t)
 	r, _ := testRuntime(t, "auto")
 	device, env, err := pre(t, r)
 	if err != nil || device != "cuda" {
@@ -87,6 +88,7 @@ func TestPreflightChoosesTheGPUOnlyWhenTheGatePasses(t *testing.T) {
 // launch: cuda is refused with one sentence naming the family, and auto runs
 // on the CPU and reports that sentence.
 func TestPreflightRefusesAnotherGPUFamilyBeforeLaunch(t *testing.T) {
+	skipElevatedInstall(t)
 	const sentence = "The TheNoise engine is built for AMD Strix Halo (gfx1151) graphics, and this computer has none."
 	other := func() ([]string, error) { return []string{"gfx1100"}, nil }
 	r, _ := testRuntime(t, "cuda")
@@ -113,6 +115,7 @@ func TestPreflightRefusesAnotherGPUFamilyBeforeLaunch(t *testing.T) {
 }
 
 func TestPreflightRefusesCUDAWhenTheGateFails(t *testing.T) {
+	skipElevatedInstall(t)
 	r, _ := testRuntime(t, "cuda")
 	deepen(t, r)
 	_, _, err := pre(t, r)
@@ -125,6 +128,7 @@ func TestPreflightRefusesCUDAWhenTheGateFails(t *testing.T) {
 }
 
 func TestPreflightReportsWhyAutoStaysOnTheCPU(t *testing.T) {
+	skipElevatedInstall(t)
 	r, reported := testRuntime(t, "auto")
 	deepen(t, r)
 	if _, _, err := pre(t, r); err != nil {
@@ -140,6 +144,7 @@ func TestPreflightReportsWhyAutoStaysOnTheCPU(t *testing.T) {
 }
 
 func TestPreflightVerifiesTheTreeBeforeEveryLaunch(t *testing.T) {
+	skipElevatedInstall(t)
 	r, _ := testRuntime(t, "cpu")
 	if _, _, err := pre(t, r); err != nil {
 		t.Fatal(err)
@@ -153,6 +158,7 @@ func TestPreflightVerifiesTheTreeBeforeEveryLaunch(t *testing.T) {
 }
 
 func TestAccessViolationOfAGPUGenerationTurnsTheGPUOff(t *testing.T) {
+	skipElevatedInstall(t)
 	r, reported := testRuntime(t, "auto")
 	const violation = int(0xC0000005)
 	if (&engineProcess{owner: r}).gpuCrashed(violation) ||
@@ -182,6 +188,7 @@ func TestAccessViolationOfAGPUGenerationTurnsTheGPUOff(t *testing.T) {
 }
 
 func TestPreflightKeepsTheCachesPrivate(t *testing.T) {
+	skipElevatedInstall(t)
 	r, reported := testRuntime(t, "cpu")
 	f := newFakeSecurity()
 	r.cacheSec = f.sec()

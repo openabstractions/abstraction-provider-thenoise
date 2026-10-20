@@ -12,6 +12,7 @@ import (
 )
 
 func TestInstallExtractsTheVerifiedZIPAndRecordsItsManifest(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	data, err := os.ReadFile(filepath.Join(engineDir, "Lib", "site-packages", "a.py"))
 	if err != nil || string(data) != "print(1)\n" {
@@ -26,6 +27,7 @@ func TestInstallExtractsTheVerifiedZIPAndRecordsItsManifest(t *testing.T) {
 }
 
 func TestUnlockProvesEngineAndPreservesItsFiles(t *testing.T) {
+	skipElevatedInstall(t)
 	engine, state, pin := installSmall(t)
 	file := filepath.Join(engine, "Lib", "site-packages", "a.py")
 	before, err := os.ReadFile(file)
@@ -42,6 +44,7 @@ func TestUnlockProvesEngineAndPreservesItsFiles(t *testing.T) {
 }
 
 func TestUnlockRefusesUnverifiedEngineAndManifest(t *testing.T) {
+	skipElevatedInstall(t)
 	engine, state, pin := installSmall(t)
 	manifest := manifestFile(state)
 	for _, args := range [][3]string{{"relative", manifest, pin}, {engine, "relative", pin},
@@ -60,6 +63,7 @@ func TestUnlockRefusesUnverifiedEngineAndManifest(t *testing.T) {
 }
 
 func TestInstallRefusesAZIPWithAnotherHashBeforeExtracting(t *testing.T) {
+	skipElevatedInstall(t)
 	base := shortTempDir(t)
 	zipPath := filepath.Join(base, "engine.zip")
 	writeZIP(t, zipPath, smallBundle())
@@ -159,6 +163,7 @@ func TestDefaultEngineDirIsTheShortOARoot(t *testing.T) {
 }
 
 func TestVerificationRefusesAChangedFile(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	file := filepath.Join(engineDir, "Lib", "site-packages", "a.py")
 	if err := os.WriteFile(file, []byte("print(2)\n"), 0o644); err != nil { // same size
@@ -171,6 +176,7 @@ func TestVerificationRefusesAChangedFile(t *testing.T) {
 }
 
 func TestVerificationRefusesAnExtraFile(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	extra := filepath.Join(engineDir, "Lib", "site-packages", "__pycache__", "a.cpython-314.pyc")
 	if err := os.MkdirAll(filepath.Dir(extra), 0o755); err != nil {
@@ -199,6 +205,7 @@ func TestVerificationRefusesAnExtraFile(t *testing.T) {
 // in full, later ones check metadata, a same-size change in place is caught,
 // and a folder whose read-only ACL cannot be set again refuses the launch.
 func TestLaunchUsesTheSharedEngineFileKit(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	v := testFiles()
 	// The install's record proves the tree for this and every later
@@ -235,6 +242,7 @@ func TestLaunchUsesTheSharedEngineFileKit(t *testing.T) {
 }
 
 func TestVerificationRefusesAMissingFile(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	if err := os.Remove(filepath.Join(engineDir, "thenoise.bat")); err != nil {
 		t.Fatal(err)
@@ -247,6 +255,7 @@ func TestVerificationRefusesAMissingFile(t *testing.T) {
 // A deleted engine folder is a missing tree: the launch refusal is the
 // kit's mismatch and names the reinstall step.
 func TestLaunchOfADeletedEngineFolderNamesTheReinstall(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	if err := os.RemoveAll(engineDir); err != nil {
 		t.Fatal(err)
@@ -260,6 +269,7 @@ func TestLaunchOfADeletedEngineFolderNamesTheReinstall(t *testing.T) {
 }
 
 func TestVerificationRefusesARewrittenManifest(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	file := filepath.Join(engineDir, "Lib", "site-packages", "a.py")
 	if err := os.WriteFile(file, []byte("print('changed')\n"), 0o644); err != nil {
@@ -291,6 +301,7 @@ func TestVerificationRefusesARewrittenManifest(t *testing.T) {
 }
 
 func TestVerificationRefusesWithoutAManifest(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	if err := os.Remove(manifestFile(stateDir)); err != nil {
 		t.Fatal(err)
@@ -301,6 +312,7 @@ func TestVerificationRefusesWithoutAManifest(t *testing.T) {
 }
 
 func TestInstallKeepsAnExistingMatchingTree(t *testing.T) {
+	skipElevatedInstall(t)
 	engineDir, stateDir, pin := installSmall(t)
 	base := filepath.Dir(engineDir)
 	zipPath := filepath.Join(base, "engine.zip")

@@ -11,6 +11,7 @@ import (
 )
 
 func TestUnlockFinishesPartlyUnlockedEngineAtSameFileAlias(t *testing.T) {
+	skipElevatedInstall(t)
 	engine, state, pin := installSmall(t)
 	child := filepath.Join(engine, "Lib", "site-packages")
 	sid, err := programfiles.AccountSID()
