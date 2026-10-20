@@ -13,13 +13,13 @@ The conventions every OA contract carries are stated once in [CONVENTIONS.md](ht
 
 ## Engine boundary
 
-The adapter admits one generated image for its configured model and maps the
+**[TNS-E1] One generated image per call.** The adapter admits one generated image for its configured model and maps the
 prompt, optional dimensions, and explicitly supported `thenoise/*` controls to
 TheNoise's synchronous `POST /text2image` endpoint. It accepts only a bounded,
 valid PNG response. Edit, multiple images, unknown controls, and required
 controls TheNoise cannot honor are rejected before contacting the engine.
 
-TheNoise serves one selected model and has no per-request job identifier,
+**[TNS-E2] One serialized call at a time.** TheNoise serves one selected model and has no per-request job identifier,
 fine-grained progress, cancellation, or unload operation. OA reports coarse
 waiting/loading/generating phases, not an engine completion estimate. Calls are serialized. Cancellation
 of an active call stops the owned engine process tree and is complete only when
@@ -42,7 +42,7 @@ from the provider's environment.
 The pinned portable gfx1151 bundle works through its official `thenoise.bat`
 launcher on the Ryzen AI MAX+ 395 / Radeon 8060S target. A 512x512 CPU request
 returned a valid PNG once. See
-[`headless-strix-provider.md`](../../research/adoption/headless-strix-provider.md)
+`headless-strix-provider.md` (`../../research/adoption/headless-strix-provider.md`)
 for exact versions, hashes, request settings, and evidence. No performance
 claim is made from the single CPU request.
 

@@ -29,9 +29,9 @@ returned a valid PNG in 176.019 seconds. That is one observation, not a speed
 claim. The bundled hipBLASLt and rocBLAS crash on the first GPU request when the
 path of a kernel file they open reaches 260 characters with Windows long paths
 off. From an engine folder of 87 characters or fewer the unchanged bundle
-generates on the GPU. See the [qualification record](../../research/adoption/headless-strix-provider.md),
-the [GPU crash findings](../../research/adoption/thenoise-gpu-crash/FINDINGS.md)
-and the [security review](../../research/security-reviews/thenoise-0.9.1-rocm10.1.0-gfx1151-win-x64.md)
+generates on the GPU. See the qualification record (`../../research/adoption/headless-strix-provider.md`),
+the GPU crash findings (`../../research/adoption/thenoise-gpu-crash/FINDINGS.md`)
+and the security review (`../../research/security-reviews/thenoise-0.9.1-rocm10.1.0-gfx1151-win-x64.md`)
 with its GPU addendum.
 
 ## Engine installation and checks
@@ -97,7 +97,7 @@ The E5 FP8 DiT checkpoint is refused by the pinned TheNoise loader because it
 contains an unsupported `input_scale` tensor. Do not remove or rewrite the
 checkpoint metadata. The tested BF16 DiT is licensed Apache-2.0 by Comfy-Org;
 TheNoise and model licenses remain separate from this provider. See
-[`CONTRACT.md`](CONTRACT.md) and [`NOTICE`](../../research/org-edits/abstraction-provider-thenoise/NOTICE).
+[`CONTRACT.md`](CONTRACT.md) and `NOTICE` (`../../research/org-edits/abstraction-provider-thenoise/NOTICE`).
 
 The provider uses TheNoise's official Windows `thenoise.bat` launcher so its
 bundled ROCm paths and supported environment are active. It binds to an owned
