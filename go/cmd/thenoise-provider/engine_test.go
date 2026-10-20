@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -86,18 +87,26 @@ func TestEngineInstallDispatchRefusesUnpinnedArchiveWithoutLaunch(t *testing.T) 
 			t.Error(err)
 		}
 	})
+	if runtime.GOOS != "windows" {
+		if short, shortErr := os.MkdirTemp("/tmp", "oa-thenoise-cli-"); shortErr == nil {
+			t.Cleanup(func() { os.RemoveAll(short) })
+			root = short
+		}
+	}
 	// The fixture must reach the ZIP guard even below a nested development
 	// TEMP. Keep the same existing directory and the real engine path limit.
-	if short, shortErr := placetest.ShortName(root); shortErr == nil {
-		original, err := os.Stat(root)
-		if err != nil {
-			t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		if short, shortErr := placetest.ShortName(root); shortErr == nil {
+			original, err := os.Stat(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alias, err := os.Stat(short)
+			if err != nil || !os.SameFile(original, alias) {
+				t.Fatalf("fixture TEMP identity: %v", err)
+			}
+			root = short
 		}
-		alias, err := os.Stat(short)
-		if err != nil || !os.SameFile(original, alias) {
-			t.Fatalf("fixture TEMP identity: %v", err)
-		}
-		root = short
 	}
 	archive := filepath.Join(root, "engine.zip")
 	if err := os.WriteFile(archive, []byte("unreviewed archive"), 0o600); err != nil {
