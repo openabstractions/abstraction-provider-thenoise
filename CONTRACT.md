@@ -57,7 +57,7 @@ folder is read through its read-only engine ACL, which admits every
 AppContainer. The launch folder admits this container alone and is the
 engine's socket, `TEMP`, `TMP` and ROCm cache folder. A launch the sandbox
 cannot hold runs without the deny, with the reason recorded in the
-provider's log and kept by the generation.
+provider's log and kept by the process.
 
 **[TNS-E5] The engine's environment.** The engine starts with the kit's
 clean environment (INF-EL1): the Windows system and profile variables
@@ -86,7 +86,7 @@ addendum. The provider launches `--device cuda` only after its path gate
 passes: every kernel file the bundled hipBLASLt and rocBLAS can open must
 yield a path of at most 259 characters as they build it, or Windows long paths
 must be on, or verified 8.3 names of the two `gfx1151` folders must bring it
-within the limit. A GPU generation that ends in an access violation turns the
+within the limit. A GPU process that ends in an access violation turns the
 GPU off until the provider restarts. The ROCm code-object caches live in
 provider-owned folders with a private ACL. The engine tree is proven against
 the manifest of the pinned ZIP at every launch and held unchanged while the

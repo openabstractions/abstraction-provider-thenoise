@@ -150,7 +150,7 @@ func TestDefaultEngineDirIsTheShortOARoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(local, "OA", "engines", "thenoise-0.9.1"); dir != want {
+	if want := filepath.Join(local, "OA", "engines", EngineFolderName); dir != want {
 		t.Fatalf("default engine folder %s, want %s", dir, want)
 	}
 	if utf16Len(dir) != MaxEngineDirLength {
